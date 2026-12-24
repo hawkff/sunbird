@@ -16,6 +16,7 @@ mod favorite_media;
 #[cfg(target_os = "android")] mod gate;
 #[cfg(target_os = "ios")] mod foundation;
 mod history;
+#[cfg(target_os = "ios")] mod keychain;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
 mod icons;
@@ -34,6 +35,7 @@ mod socket;
 mod themes;
 
 #[cfg(target_os = "ios")] pub use foundation::force_engine;
+#[cfg(target_os = "ios")] use keychain as secrets;
 
 pub(crate) use phoenix_runtime::highlight;
 
@@ -46,8 +48,6 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-#[cfg(target_os = "android")]
-use phoenix_runtime::SecretError;
 #[cfg(target_os = "android")]
 use phoenix_runtime::update::{
    LoaderUpdates,
@@ -70,6 +70,7 @@ use phoenix_runtime::{
    PageSpec,
    Platform,
    Plugin,
+   SecretError,
    Started,
    ThemeInfo,
    Tweak,
@@ -161,12 +162,10 @@ impl Platform for Mobile {
       discord::authorize(request)
    }
 
-   #[cfg(target_os = "android")]
    fn secret(&self, plugin: &str, name: &str) -> Result<Option<String>, SecretError> {
       secrets::get(plugin, name).map_err(SecretError::Failed)
    }
 
-   #[cfg(target_os = "android")]
    fn set_secret(
       &self,
       plugin: &str,
