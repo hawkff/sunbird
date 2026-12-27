@@ -1872,6 +1872,26 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// One document the user agrees to give a phone plugin. Blocks.
+   fn pick_file(
+      &self,
+      _plugin: &str,
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<crate::arguments::Attachment>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Asks before publishing a new file to Downloads. Blocks until the user answers.
+   fn save_download(
+      &self,
+      _plugin: &str,
+      _name: &str,
+      _bytes: &[u8],
+      _active: &dyn Fn() -> bool,
+   ) -> Result<Option<String>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    fn font_families(&self) -> Result<Vec<String>, LookError> {
       Err(LookError::NotOnThisPlatform)
    }

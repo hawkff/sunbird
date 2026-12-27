@@ -41,6 +41,12 @@ pub mod tweak;
 pub mod wasm;
 mod worker;
 
+pub fn release_selection(handles: Vec<Value>) {
+   if !handles.is_empty() {
+      queue(Job::ReleaseSelection(handles));
+   }
+}
+
 /// Queues re-laying out the message box after its setting changes.
 pub fn arrange_composer() {
    worker::queue(worker::Job::ArrangeComposer);
