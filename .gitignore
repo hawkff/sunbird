@@ -32,6 +32,7 @@
 !crates/*/
 !crates/*/Cargo.toml
 !crates/*/build.rs
+!crates/keychain.rs
 !crates/platform.rs
 !crates/loader/winres.rs
 !crates/*/src/

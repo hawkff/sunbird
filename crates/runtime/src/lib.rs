@@ -68,6 +68,7 @@ mod plugin_registry;
 pub mod presence;
 pub mod remote;
 pub mod repos;
+mod secrets;
 mod settings;
 pub mod store;
 pub mod timestamps;
@@ -133,6 +134,7 @@ pub use platform::{
    RoleColorPlace,
    RowAlign,
    RowLook,
+   SecretError,
    SelectEntry,
    Share,
    ShareSource,
