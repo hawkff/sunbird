@@ -1128,6 +1128,8 @@ struct Author {
    id:       String,
    username: String,
    bot:      bool,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   avatar:   Option<String>,
    #[serde(
       rename = "avatar_decoration_data",
       skip_serializing_if = "Option::is_none"
@@ -1172,6 +1174,7 @@ impl Message {
             id:       (ACCOUNT + 1).to_string(),
             username: "someone".to_owned(),
             bot:      false,
+            avatar:   None,
             frame:    None,
          },
          timestamp:  "2026-01-01T00:00:00.000000+00:00",
@@ -1230,6 +1233,13 @@ impl Message {
    #[must_use]
    pub fn saying(mut self, content: &str) -> Self {
       content.clone_into(&mut self.content);
+      self
+   }
+
+   /// With the author's avatar hash on the message itself.
+   #[must_use]
+   pub fn with_avatar(mut self, hash: &str) -> Self {
+      self.author.avatar = Some(hash.to_owned());
       self
    }
 
@@ -1964,6 +1974,12 @@ impl App {
       RECORDER.looks()
    }
 
+   /// Whether the plugin has a page open.
+   #[must_use]
+   pub fn has_page(&self) -> bool {
+      RECORDER.page().is_some()
+   }
+
    /// The page the plugin has open.
    ///
    /// # Panics
@@ -2232,6 +2248,12 @@ impl App {
    #[must_use]
    pub fn opened(&self) -> Vec<String> {
       RECORDER.opened()
+   }
+
+   /// The last picture opened in Discord's desktop media viewer.
+   #[must_use]
+   pub fn viewer_image(&self) -> Option<String> {
+      RECORDER.viewer_image()
    }
 
    /// What the plugin put on the clipboard, oldest first.
@@ -2644,6 +2666,11 @@ impl Server {
       self.0
    }
 
+   /// Sets the icon hash in the cached server properties.
+   pub fn icon(self, hash: &str) {
+      RECORDER.discord(|discord| discord.icons.insert(self.0, hash.to_owned()));
+   }
+
    /// Whether its icon shows the unread dot.
    #[must_use]
    pub fn unread(self) -> bool {
@@ -2675,6 +2702,16 @@ impl User {
    /// Sets the display name they show in place of their username.
    pub fn display_name(self, name: &str) {
       RECORDER.discord(|discord| discord.show_as(self.0, name));
+   }
+
+   /// Sets the avatar hash in the cached user.
+   pub fn avatar(self, hash: &str) {
+      RECORDER.discord(|discord| discord.avatars.insert(self.0, hash.to_owned()));
+   }
+
+   /// Sets the profile banner hash in the cached user.
+   pub fn banner(self, hash: &str) {
+      RECORDER.discord(|discord| discord.banners.insert(self.0, hash.to_owned()));
    }
 
    /// The link Discord answers a read of their stream's frame with.

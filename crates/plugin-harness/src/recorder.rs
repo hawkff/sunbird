@@ -126,6 +126,7 @@ struct State {
    toasts:   Vec<String>,
    /// The links the plugins opened in the browser.
    opened:   Vec<String>,
+   viewer:   Option<String>,
    /// The channels the plugins opened the voice message recorder in.
    voice:    Vec<u64>,
    copied:   Vec<String>,
@@ -328,6 +329,7 @@ impl Recorder {
             requests: Vec::new(),
             toasts:   Vec::new(),
             opened:   Vec::new(),
+            viewer:   None,
             voice:    Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
@@ -565,6 +567,10 @@ impl Recorder {
 
    pub fn opened(&self) -> Vec<String> {
       self.with(|state| state.opened.clone())
+   }
+
+   pub fn viewer_image(&self) -> Option<String> {
+      self.with(|state| state.viewer.clone())
    }
 
    pub fn copied(&self) -> Vec<String> {
@@ -1352,6 +1358,18 @@ impl Platform for Recorder {
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       record(format!("open_url {url:?}"));
       self.with(|state| state.opened.push(url.to_owned()));
+      Ok(())
+   }
+
+   fn open_image(&self, url: &str) -> Result<(), UiRefusal> {
+      self.asked(format!("open_image {url:?}"), |host| {
+         match host {
+            Host::Windows | Host::Linux => Ok(()),
+            Host::Macos => Err(UiRefusal::NotFoundInThisBuild),
+            Host::Android | Host::Ios => Err(UiRefusal::NotOnThisPlatform),
+         }
+      })?;
+      self.with(|state| state.viewer = Some(url.to_owned()));
       Ok(())
    }
 

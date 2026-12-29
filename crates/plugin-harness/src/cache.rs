@@ -142,7 +142,10 @@ pub struct Me {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Properties {}
+pub struct Properties {
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub icon: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Guild {
@@ -223,6 +226,10 @@ pub struct User {
    pub username:      String,
    pub global_name:   Option<String>,
    pub discriminator: String,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub avatar:        Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   pub banner:        Option<String>,
    pub bot:           bool,
    pub system:        bool,
 }

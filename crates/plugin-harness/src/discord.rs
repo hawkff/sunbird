@@ -96,6 +96,9 @@ pub struct Discord {
    users:     Vec<u64>,
    /// The display names of the users who set one.
    shown_as:  Vec<(u64, String)>,
+   pub(crate) avatars:      BTreeMap<u64, String>,
+   pub(crate) banners:      BTreeMap<u64, String>,
+   pub(crate) icons:        BTreeMap<u64, String>,
    /// The default channel and any other message box shown beside it.
    open:      Option<u64>,
    beside:    Option<u64>,
@@ -446,13 +449,17 @@ impl Discord {
                .find(|(known, _)| known == user)
                .map(|(_, name)| name.clone()),
             discriminator: "0".to_owned(),
+            avatar:        self.avatars.get(user).cloned(),
+            banner:        self.banners.get(user).cloned(),
             bot:           false,
             system:        false,
          })?);
       }
       for (id, server) in &self.servers {
          rows.push(Row::new(Table::Guilds, cache::key(*id), &cache::Guild {
-            properties:   cache::Properties {},
+            properties:   cache::Properties {
+               icon: self.icons.get(id).cloned(),
+            },
             member_count: u32::try_from(server.members.len()).unwrap_or(u32::MAX),
             joined_at_ms: 0,
          })?);
