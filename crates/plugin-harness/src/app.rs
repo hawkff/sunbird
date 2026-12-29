@@ -737,6 +737,7 @@ pub enum Event {
    MessageAck,
    MessageUpdate,
    MessageDelete,
+   MessageDeleteBulk,
    GuildMemberUpdate,
    VoiceStateUpdate,
 }
@@ -754,6 +755,7 @@ impl Event {
          Self::MessageAck => "MESSAGE_ACK",
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
+         Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }
@@ -1079,6 +1081,8 @@ impl Posted {
 
 #[derive(Serialize)]
 struct Embed {
+   #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+   kind:  Option<&'static str>,
    url:   String,
    #[serde(skip_serializing_if = "Option::is_none")]
    title: Option<String>,
@@ -1270,7 +1274,19 @@ impl Message {
    #[must_use]
    pub fn embed(mut self) -> Self {
       self.embeds.push(Embed {
+         kind:  None,
          url:   "https://example.com/".to_owned(),
+         title: None,
+      });
+      self
+   }
+
+   /// With a media preview such as an `image` or `gifv`.
+   #[must_use]
+   pub fn media_embed(mut self, kind: &'static str, url: &str) -> Self {
+      self.embeds.push(Embed {
+         kind:  Some(kind),
+         url:   url.to_owned(),
          title: None,
       });
       self
@@ -1298,6 +1314,7 @@ impl Message {
    #[must_use]
    pub fn video(mut self, url: &str, title: &str) -> Self {
       self.embeds.push(Embed {
+         kind:  None,
          url:   url.to_owned(),
          title: Some(title.to_owned()),
       });
