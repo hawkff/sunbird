@@ -1999,6 +1999,12 @@ impl App {
       RECORDER.looks()
    }
 
+   /// Whether the plugin has a page open.
+   #[must_use]
+   pub fn has_page(&self) -> bool {
+      RECORDER.page().is_some()
+   }
+
    /// The page the plugin has open.
    ///
    /// # Panics
@@ -2727,6 +2733,16 @@ impl User {
    /// Makes them a friend of the account who is online.
    pub fn befriend(self) {
       RECORDER.discord(|discord| discord.befriend(self.0));
+   }
+
+   /// A block already in the account's cache, without a gateway event.
+   pub fn block(self) {
+      RECORDER.discord(|discord| discord.relationship(self.0, 2, false));
+   }
+
+   /// An ignored non-friend already in the account's cache.
+   pub fn ignore(self) {
+      RECORDER.discord(|discord| discord.relationship(self.0, 0, true));
    }
 }
 
