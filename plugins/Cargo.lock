@@ -209,6 +209,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "draft-splitter"
+version = "1.0.0"
+dependencies = [
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "edit-users"
 version = "0.1.0"
 dependencies = [
