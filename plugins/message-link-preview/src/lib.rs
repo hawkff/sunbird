@@ -5,7 +5,6 @@ use std::cell::{
    RefCell,
 };
 
-use exports::sunbird::plugin::ui_handler;
 use sunbird::plugin::{
    discord::get_as,
    entities::Message,
@@ -31,41 +30,57 @@ use sunbird::plugin::{
    },
    stores::{
       Cell as Column,
+      drawn_message,
       sql,
    },
-   types::Place,
    ui::{
       Action,
       Choice,
-      Component,
+      Decorator,
       MessageAction,
       Mounted,
-      Node,
-      Text,
-      TextStyle,
+      Piece,
+      Rendered,
       add_message_action,
-      open_page,
+      add_message_click,
+      clicked_decoration,
+      decorate,
       toast,
    },
 };
-use sunbird_sdk::Event;
+use sunbird_sdk::{
+   Decoration,
+   Event,
+};
 
 struct Preview {
-   link:          Link,
-   target_author: Option<u64>,
-   _hooks:        Vec<Subscription>,
-   page:          Option<Mounted>,
+   link:   Link,
+   user:   u64,
+   quote:  Option<(u64, String)>,
+   _hooks: Vec<Subscription>,
 }
 
 thread_local! {
    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static CLICK: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   static DECORATOR: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
    static GENERATION: Cell<u32> = const { Cell::new(0) };
 }
 
+fn invalidate(source: u64) {
+   DECORATOR.with_borrow(|decorator| {
+      if let Some(decorator) = decorator {
+         decorator.invalidate(Some(source));
+      }
+   });
+}
+
 fn close() {
    GENERATION.set(GENERATION.get().wrapping_add(1));
-   PREVIEW.set(None);
+   if let Some(preview) = PREVIEW.take() {
+      invalidate(preview.link.source);
+   }
 }
 
 fn snowflake(text: &str) -> Option<u64> {
@@ -86,7 +101,7 @@ fn ordinary(message: &Value) -> bool {
          .is_none_or(|files| files.kind() == Kind::Array && files.items().is_empty())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Link {
    guild:   u64,
    channel: u64,
@@ -165,7 +180,7 @@ impl Link {
          })
    }
 
-   fn watch(self, tag: u32) -> Result<Preview, GatewayError> {
+   fn watch(self, tag: u32, user: u64) -> Result<Preview, GatewayError> {
       let all = Filter {
          channel: None,
          guild:   None,
@@ -185,10 +200,10 @@ impl Link {
          subscribe(tag, Event::GuildDelete.name(), all)?,
       ];
       Ok(Preview {
-         link:          self,
-         target_author: None,
-         _hooks:        hooks,
-         page:          None,
+         link: self,
+         user,
+         quote: None,
+         _hooks: hooks,
       })
    }
 
@@ -233,17 +248,20 @@ impl Link {
          || name.chars().count() > 32
          || name.contains(char::is_control)
          || text.trim().is_empty()
+         || text.encode_utf16().count() > 4000
          || sensitive(&text)
          || !self.visible(user, id).await
       {
          return None;
       }
-      let mut chars = text.chars();
-      let mut excerpt: String = chars.by_ref().take(320).collect();
-      if chars.next().is_some() {
-         excerpt.push('…');
+      let mut label = String::new();
+      for ch in name.chars() {
+         if ch.is_ascii_punctuation() {
+            label.push('\\');
+         }
+         label.push(ch);
       }
-      Some((id, format!("{name}: {excerpt}")))
+      Some((id, format!(">>> **{label}**\n{text}")))
    }
 }
 
@@ -260,13 +278,44 @@ fn sensitive(text: &str) -> bool {
       })
 }
 
+fn request(link: Link) {
+   close();
+   let Some(user) = current_user() else {
+      return;
+   };
+   let tag = GENERATION.get();
+   match link.watch(tag, user) {
+      Ok(preview) => {
+         PREVIEW.set(Some(preview));
+         invalidate(link.source);
+         defer(tag, user);
+      },
+      Err(err) => {
+         write(
+            Level::Warn,
+            &format!("Preview subscription: {}", err.name()),
+         );
+         toast("Preview unavailable");
+      },
+   }
+}
+
+fn piece(text: String) -> Piece {
+   Piece {
+      text,
+      color: None,
+      icons: Vec::new(),
+   }
+}
+
 struct MessageLinkPreview;
 
 #[sunbird_sdk::plugin(
    platform: ["mobile", "linux"],
    grants: [gateway, discord_read],
-   description: "Preview a Discord message linked in the same channel from the message menu",
+   description: "Preview a linked message inline in the same channel on request",
    version: "1.0.0",
+   min_sunbird: "2026.12.30.2220",
    author: "hawkff",
    enabled: false,
 )]
@@ -282,6 +331,9 @@ impl Plugin for MessageLinkPreview {
          conditional: true,
          children:    Vec::new(),
       })?;
+      let decorator = decorate(0, Decoration::MessageContentMarkup.name(), 0)?;
+      CLICK.set(Some(add_message_click(0)?));
+      DECORATOR.set(Some(decorator));
       ACTION.set(Some(action));
       Ok(())
    }
@@ -291,64 +343,72 @@ impl Plugin for MessageLinkPreview {
    }
 
    async fn message_action(_tag: u32, _child: Option<u32>, message: &Message) {
-      close();
-      let (Some(link), Some(user)) = (Link::parse(message), current_user()) else {
-         return;
+      if let Some(link) = Link::parse(message) {
+         request(link);
+      }
+   }
+
+   fn render(_tag: u32, id: u64) -> Option<Rendered> {
+      let drawn = drawn_message(id);
+      PREVIEW.with_borrow(|preview| {
+         let pieces = if let Some(active) = preview.as_ref().filter(|p| p.link.source == id) {
+            if current_user() != Some(active.user)
+               || drawn
+                  .as_ref()
+                  .is_some_and(|m| Link::parse(m) != Some(active.link))
+            {
+               return None;
+            }
+            // Empty pieces aren't drawn but keep stale quote clicks distinct
+            // from the prompt.
+            vec![
+               piece(String::new()),
+               piece(active.quote.as_ref().map_or_else(
+                  || "-# Loading preview…".to_owned(),
+                  |(_, text)| text.clone(),
+               )),
+               piece("__Hide preview__".to_owned()),
+            ]
+         } else {
+            Link::parse(drawn.as_ref()?).filter(|link| link.source == id)?;
+            vec![piece("__Preview message__".to_owned())]
+         };
+         Some(Rendered { pieces, tint: None })
+      })
+   }
+
+   fn message_clicked(tag: u32, message: &Message) -> bool {
+      let Some(hit) = clicked_decoration().filter(|hit| hit.decorator == tag) else {
+         return false;
       };
-      let tag = GENERATION.get();
-      let preview = match link.watch(tag) {
-         Ok(preview) => preview,
-         Err(err) => {
-            write(
-               Level::Warn,
-               &format!("Preview subscription: {}", err.name()),
-            );
-            toast("Preview unavailable");
-            return;
+      let Some(id) = message.id() else {
+         return false;
+      };
+      let active = PREVIEW.with_borrow(|p| p.as_ref().is_some_and(|p| p.link.source == id));
+      match hit.piece {
+         0 if !active => {
+            let Some(link) = Link::parse(message) else {
+               return false;
+            };
+            if drawn_message(id).as_ref().and_then(Link::parse) != Some(link) {
+               return false;
+            }
+            request(link);
          },
-      };
-      PREVIEW.set(Some(preview));
-      let text = link.fetch(tag, user).await;
-      if GENERATION.get() != tag {
-         return;
+         2 if active => close(),
+         _ => return false,
       }
-      if current_user() != Some(user) {
-         close();
-         return;
-      }
-      let page = text.and_then(|(author, value)| {
-         let text = Component::Text(Text {
-            value,
-            style: TextStyle::Body,
-            color: None,
-         });
-         Node::create(tag, &text)
-            .and_then(|root| open_page("Message Link Preview", &root))
-            .inspect_err(|err| write(Level::Warn, &format!("Preview page: {}", err.name())))
-            .ok()
-            .map(|page| (author, page))
-      });
-      let Some((author, page)) = page else {
-         close();
-         toast("Preview unavailable");
-         return;
-      };
-      PREVIEW.with_borrow_mut(|preview| {
-         if let Some(preview) = preview {
-            preview.target_author = Some(author);
-            preview.page = Some(page);
-         }
-      });
-      defer(tag, user);
+      true
    }
 
    async fn gateway_event(tag: u32, payload: &Payload) {
       if GENERATION.get() != tag {
          return;
       }
-      let Some((link, target_author)) =
-         PREVIEW.with_borrow(|preview| preview.as_ref().map(|p| (p.link, p.target_author)))
-      else {
+      let Some((link, target_author)) = PREVIEW.with_borrow(|preview| {
+         let p = preview.as_ref()?;
+         Some((p.link, p.quote.as_ref().map(|(author, _)| *author)))
+      }) else {
          return;
       };
       let invalidate = match payload.event().parse() {
@@ -380,19 +440,38 @@ impl Plugin for MessageLinkPreview {
       }
    }
 
-   async fn ui_event(tag: u32, event: ui_handler::Event, _place: Place) {
-      if matches!(event, ui_handler::Event::Dismissed) && GENERATION.get() == tag {
-         close();
-      }
-   }
-
    async fn account_switched(_user: u64) {
       close();
    }
 
-   // Phones don't signal switches and a replaced desktop page may not report
-   // dismissal.
    async fn deferred(tag: u32, user: u64) {
+      if GENERATION.get() != tag {
+         return;
+      }
+      let Some(link) = PREVIEW.with_borrow(|preview| preview.as_ref().map(|p| p.link)) else {
+         return;
+      };
+      let quote = link.fetch(tag, user).await;
+      if GENERATION.get() != tag {
+         return;
+      }
+      if current_user() != Some(user) {
+         close();
+         return;
+      }
+      if quote.is_none() {
+         close();
+         toast("Preview unavailable");
+         return;
+      }
+      PREVIEW.with_borrow_mut(|preview| {
+         if let Some(preview) = preview {
+            preview.quote = quote;
+         }
+      });
+      invalidate(link.source);
+
+      // Phones don't signal account switches.
       for _ in 0..60 {
          sleep(1000).await;
          if GENERATION.get() != tag {

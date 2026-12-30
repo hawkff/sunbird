@@ -1,11 +1,30 @@
+use phoenix_runtime::{
+   Decoration,
+   DecorationHit,
+};
 use plugin_harness::{
    Api,
+   App,
    Change,
    Event,
+   HeldKeys,
    Message,
    scenario,
 };
 use serde_json::json;
+
+const MARKUP: Decoration = Decoration::MessageContentMarkup;
+const HIDE: &str = "__Hide preview__";
+const PROMPT: &str = "__Preview message__";
+
+fn under(app: &App, id: u64) -> Vec<String> {
+   assert!(!app.has_page());
+   app.decorations(MARKUP, id)
+      .into_iter()
+      .flat_map(|drawn| drawn.pieces)
+      .map(|piece| piece.text)
+      .collect()
+}
 
 fn link(channel: u64) -> Message {
    Message::new(900)
@@ -26,7 +45,8 @@ scenario!(reads_only_the_requested_message_on_press, |app| {
    let row = app.action();
    assert!(row.shown_on(&source));
    assert_eq!(app.raw_requests().len(), 0);
-   let text = "界".repeat(321);
+   let tail = " <:wave:123456789> **hello** 🌍";
+   let text = format!("{}{tail}", "界".repeat(4000 - tail.encode_utf16().count()));
    app.reply_with(Api::Messages { channel }, 200, &[Message::new(800)
       .in_channel(channel)
       .saying(&text)]);
@@ -40,18 +60,73 @@ scenario!(reads_only_the_requested_message_on_press, |app| {
       requests[0].url,
       format!("/channels/{channel}/messages?around=800&limit=1")
    );
-   let expected = format!("someone: {}…", "界".repeat(320));
-   assert_eq!(app.page().texts(), [expected.as_str()]);
-   assert_eq!(app.page().buttons().len(), 0);
+   let expected = format!(">>> **someone**\n{text}");
+   assert_eq!(under(app, 900), [expected.as_str(), HIDE]);
+   assert_eq!(under(app, 800).len(), 0);
    assert_eq!(app.copied().len(), 0);
    assert_eq!(app.composed().len(), 0);
    assert_eq!(app.opened().len(), 0);
 
    let guild = |id: u64| app.gateway_json(Event::GuildDelete, &format!(r#"{{"id":"{id}"}}"#));
    guild(server.id() + 1);
-   assert!(app.has_page());
+   assert_eq!(under(app, 900).len(), 2);
    guild(server.id());
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
+});
+
+scenario!(only_the_prompt_and_hide_control_take_clicks, |app| {
+   let channel = app.dm().id();
+   let source = link(channel);
+   let keys = HeldKeys::default();
+   app.draw_message(&source);
+   assert!(!app.click(&source, keys));
+   let prompt = app.decorations(MARKUP, 900);
+   assert_eq!(app.raw_requests().len(), 0);
+   assert_eq!(app.message_queries(), 0);
+   app.reply_with(Api::Messages { channel }, 200, &[json!({
+      "id": "800", "channel_id": channel.to_string(), "flags": 0,
+      "author": {"id": "123", "username": "**a** <@5> @here"},
+      "content": "Hi 👋\n**bold** <:wave:123> <a:dance:456> https://example.invalid/"
+   })]);
+   if app.host().desktop() {
+      assert_eq!(prompt.len(), 1);
+      assert_eq!(under(app, 900), [PROMPT]);
+      let hit = Some(prompt[0].decorator);
+      app.draw_message(&Message::new(900).in_channel(channel).saying("edited"));
+      assert!(!app.click_on(&source, keys, hit));
+      app.draw_message(&source);
+      assert_eq!(app.raw_requests().len(), 0);
+      assert!(app.click_on(&source, keys, hit));
+   } else {
+      assert_eq!(prompt.len(), 0);
+      app.action().press(&source);
+   }
+   let quote = concat!(
+      r">>> **\*\*a\*\* \<\@5\> \@here**",
+      "\nHi 👋\n**bold** <:wave:123> <a:dance:456> https://example.invalid/"
+   );
+   assert_eq!(under(app, 900), [quote, HIDE]);
+   let drawn = app.decorations(MARKUP, 900);
+   let click = |index: usize| {
+      let hit = DecorationHit {
+         decorator: drawn[0].decorator,
+         piece:     drawn[0].pieces[index].index,
+      };
+      app.click_piece(&source, keys, Some(hit))
+   };
+   assert!(!app.click(&source, keys));
+   assert!(!click(0));
+   assert_eq!(under(app, 900), [quote, HIDE]);
+   assert!(click(1));
+   assert!(!click(0));
+   assert!(!click(1));
+   if app.host().desktop() {
+      assert_eq!(under(app, 900), [PROMPT]);
+   } else {
+      assert_eq!(under(app, 900).len(), 0);
+   }
+   assert_eq!(app.raw_requests().len(), 1);
+   assert_eq!(app.opened().len(), 0);
 });
 
 scenario!(rejects_disguised_or_ambiguous_links_even_on_press, |app| {
@@ -72,6 +147,8 @@ scenario!(rejects_disguised_or_ambiguous_links_even_on_press, |app| {
    ] {
       let source = Message::new(900).saying(text);
       assert!(!row.shown_on(&source));
+      app.draw_message(&source);
+      assert_eq!(under(app, 900).len(), 0);
       row.press(&source);
    }
    assert!(!row.shown_on(&link(1).suppressed()));
@@ -80,7 +157,7 @@ scenario!(rejects_disguised_or_ambiguous_links_even_on_press, |app| {
    let channel = app.server().channel().id();
    row.press(&link(channel));
    assert_eq!(app.raw_requests().len(), 0);
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
 });
 
 scenario!(never_falls_back_to_cached_or_nearby_messages, |app| {
@@ -91,13 +168,13 @@ scenario!(never_falls_back_to_cached_or_nearby_messages, |app| {
    let target = Message::new(800).in_channel(channel).saying("cached");
    app.cache_message(&target);
    row.press(&source);
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
    app.reply_with(read.clone(), 200, &json!({"error": true}));
    row.press(&source);
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
    app.reply_with(read.clone(), 403, &[target]);
    row.press(&source);
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
    for other in [
       Message::new(801).in_channel(channel),
       Message::new(800).in_channel(channel + 1),
@@ -107,7 +184,7 @@ scenario!(never_falls_back_to_cached_or_nearby_messages, |app| {
    ] {
       app.reply_with(read.clone(), 200, &[other.saying("different")]);
       row.press(&source);
-      assert!(!app.has_page());
+      assert_eq!(under(app, 900).len(), 0);
    }
    assert_eq!(app.requests(), vec![read; 6]);
 });
@@ -116,7 +193,9 @@ scenario!(withholds_sensitive_text_and_hidden_messages, |app| {
    let channel = app.dm().id();
    let source = link(channel);
    let read = Api::Messages { channel };
+   let too_long = format!("{}x", "🌍".repeat(2000));
    for (flags, text) in [
+      (0, too_long.as_str()),
       (0, "prefix ||spoiler||"),
       (0, "`code`"),
       (0, "E2E-key.example"),
@@ -133,7 +212,7 @@ scenario!(withholds_sensitive_text_and_hidden_messages, |app| {
          "author": {"id": "123", "username": "someone"}
       })]);
       app.action().press(&source);
-      assert!(!app.has_page());
+      assert_eq!(under(app, 900).len(), 0);
    }
    assert!(
       app.toasts()
@@ -149,7 +228,8 @@ scenario!(ordinary_e2e_prose_is_visible, |app| {
       .in_channel(channel)
       .saying(text)]);
    app.action().press(&link(channel));
-   assert_eq!(app.page().texts(), [format!("someone: {text}")]);
+   let expected = format!(">>> **someone**\n{text}");
+   assert_eq!(under(app, 900), [expected.as_str(), HIDE]);
 });
 
 scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
@@ -168,7 +248,7 @@ scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
          .saying("hidden");
       app.reply_with(Api::Messages { channel }, 200, &[target]);
       row.press(&link(channel));
-      assert!(!app.has_page());
+      assert_eq!(under(app, 900).len(), 0);
    }
    assert_eq!(app.requests().len(), 2);
    let user = app.user().id();
@@ -178,7 +258,7 @@ scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
       .saying("visible");
    app.reply_with(Api::Messages { channel }, 200, &[target]);
    row.press(&link(channel));
-   assert!(app.has_page());
+   assert_eq!(under(app, 900).len(), 2);
    let ignore = |id: u64| {
       app.gateway_json(
          Event::RelationshipUpdate,
@@ -186,50 +266,67 @@ scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
       );
    };
    ignore(ignored.id());
-   assert!(app.has_page());
+   assert_eq!(under(app, 900).len(), 2);
    ignore(user);
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
 
    row.press(&link(channel));
-   assert!(app.has_page());
+   assert_eq!(under(app, 900).len(), 2);
    app.change(Change::Blocked { user: ignored.id() });
-   assert!(app.has_page());
+   assert_eq!(under(app, 900).len(), 2);
    app.change(Change::Blocked { user });
-   assert!(!app.has_page());
+   assert_eq!(under(app, 900).len(), 0);
 });
 
-scenario!(drops_stale_replies_and_closes_the_viewer, |app| {
-   let channel = app.dm().id();
-   let source = link(channel);
-   let target = Message::new(800).in_channel(channel).saying("text");
-   app.reply_with(Api::Messages { channel }, 200, &[target]);
-   let row = app.action();
-   app.edit_before_reply(&format!(r#"{{"id":"900","channel_id":"{channel}"}}"#));
-   row.press(&source);
-   assert!(!app.has_page());
+scenario!(
+   drops_stale_replies_and_invalidates_only_the_active_quote,
+   |app| {
+      let channel = app.dm().id();
+      let source = link(channel);
+      let target = Message::new(800).in_channel(channel).saying("text");
+      app.reply_with(Api::Messages { channel }, 200, &[target]);
+      let row = app.action();
+      app.edit_before_reply(&format!(r#"{{"id":"900","channel_id":"{channel}"}}"#));
+      row.press(&source);
+      assert_eq!(under(app, 900).len(), 0);
 
-   row.press(&source);
-   assert_eq!(app.page().texts(), ["someone: text"]);
-   app.gateway_json(
-      Event::MessageDeleteBulk,
-      &format!(r#"{{"ids":["701"],"channel_id":"{channel}"}}"#),
-   );
-   assert!(app.has_page());
-   app.change(Change::ChannelDeleted {
-      channel: channel + 1,
-   });
-   assert!(app.has_page());
-   app.change(Change::ChannelDeleted { channel });
-   assert!(!app.has_page());
-   row.press(&source);
-   assert!(app.has_page());
-   app.gateway(Event::MessageDelete, &source);
-   assert!(!app.has_page());
-   let next = Message::new(901)
-      .in_channel(channel)
-      .saying(&format!("https://discord.com/channels/@me/{channel}/800"));
-   row.press(&next);
-   assert!(app.has_page());
-   app.accounts(app.me() + 2, true);
-   app.wait_until("preview closed on account switch", |app| !app.has_page());
-});
+      row.press(&source);
+      assert_eq!(under(app, 900), [">>> **someone**\ntext", HIDE]);
+      app.gateway_json(
+         Event::MessageDeleteBulk,
+         &format!(r#"{{"ids":["701"],"channel_id":"{channel}"}}"#),
+      );
+      assert_eq!(under(app, 900).len(), 2);
+      app.change(Change::ChannelDeleted {
+         channel: channel + 1,
+      });
+      assert_eq!(under(app, 900).len(), 2);
+      app.change(Change::ChannelDeleted { channel });
+      assert_eq!(under(app, 900).len(), 0);
+      row.press(&source);
+      assert_eq!(under(app, 900).len(), 2);
+      app.gateway(Event::MessageDelete, &source);
+      assert_eq!(under(app, 900).len(), 0);
+      let next = Message::new(901)
+         .in_channel(channel)
+         .saying(&format!("https://discord.com/channels/@me/{channel}/800"));
+      row.press(&source);
+      assert_eq!(under(app, 900).len(), 2);
+      row.press(&next);
+      assert_eq!(under(app, 900).len(), 0);
+      assert_eq!(under(app, 901), [">>> **someone**\ntext", HIDE]);
+      app.gateway(Event::MessageDelete, &source);
+      assert_eq!(under(app, 901).len(), 2);
+      app.gateway_json(
+         Event::MessageDeleteBulk,
+         &format!(r#"{{"ids":["800"],"channel_id":"{channel}"}}"#),
+      );
+      assert_eq!(under(app, 901).len(), 0);
+      row.press(&next);
+      assert_eq!(under(app, 901).len(), 2);
+      app.accounts(app.me() + 2, true);
+      app.wait_until("preview closed on account switch", |app| {
+         under(app, 901).is_empty()
+      });
+   }
+);
