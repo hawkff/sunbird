@@ -1416,7 +1416,7 @@ pub trait Platform: Sync {
    }
 
    /// The desktop account switcher settled on another account.
-   fn account_switched(&self) {}
+   fn account_switched(&self, _user: u64) {}
 
    /// Whether a client signed in as `user` runs now, which tells the account
    /// Discord's switcher names from one it no longer runs. False where the

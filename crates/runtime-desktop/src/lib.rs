@@ -1097,8 +1097,8 @@ impl Platform for Desktop {
       stream_source::cursor_screen()
    }
 
-   fn account_switched(&self) {
-      avatar_viewer::account_switched();
+   fn account_switched(&self, user: u64) {
+      avatar_viewer::account_switched(user);
       #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
       role_colors::account_switched();
       #[cfg(all(x86_desktop, windows))]

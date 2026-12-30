@@ -47,9 +47,14 @@ type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c
 
 static OPENER: OnceLock<(Opener, OpenFn)> = OnceLock::new();
 
-/// The requesting account and picture waiting for the main window's next render.
-fn waiting() -> MutexGuard<'static, Option<(u64, String)>> {
-   static WAITING: Mutex<Option<(u64, String)>> = Mutex::new(None);
+#[derive(Debug, PartialEq, Eq)]
+struct PendingPicture {
+   account: u64,
+   url:     String,
+}
+
+fn waiting() -> MutexGuard<'static, Option<PendingPicture>> {
+   static WAITING: Mutex<Option<PendingPicture>> = Mutex::new(None);
    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -104,19 +109,23 @@ pub fn open(url: &str) -> Result<(), UiRefusal> {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
    let account = phoenix_runtime::account::current_user().ok_or(UiRefusal::Failed)?;
-   *waiting() = Some((account, url.to_owned()));
+   *waiting() = Some(PendingPicture {
+      account,
+      url: url.to_owned(),
+   });
    crate::modal::refresh_overlays();
    Ok(())
 }
 
-pub fn account_switched() {
-   *waiting() = None;
+pub fn account_switched(user: u64) {
+   // The new account can queue a picture before the switch settles.
+   waiting().take_if(|picture| picture.account != user);
 }
 
 #[cfg(any(x86_desktop, target_os = "macos", test))]
-fn take_picture(current_user: impl FnOnce() -> Option<u64>) -> Option<(u64, String)> {
+fn take_picture(current_user: impl FnOnce() -> Option<u64>) -> Option<PendingPicture> {
    let picture = waiting().take();
-   picture.filter(|&(account, _)| current_user() == Some(account))
+   picture.filter(|pending| current_user() == Some(pending.account))
 }
 
 /// Opens the picture waiting for the main window.
@@ -133,15 +142,15 @@ pub unsafe fn deliver(window: *mut c_void, app: *mut c_void) {
    if window.is_null() || app.is_null() {
       return;
    }
-   let Some((me, url)) = take_picture(phoenix_runtime::account::current_user) else {
+   let Some(picture) = take_picture(phoenix_runtime::account::current_user) else {
       return;
    };
    let mut source = [0u64; SOURCE / 8];
    source[0] = opener.avatar;
-   source[opener.user / 8] = me;
+   source[opener.user / 8] = picture.account;
    // An empty `Vec`: no capacity, a dangling pointer, no items.
    let mut layers = [0usize, std::ptr::dangling::<u64>().addr(), 0];
-   OPENING.set(Some(url));
+   OPENING.set(Some(picture.url));
    // SAFETY: the caller's live Window and App, an avatar source whose guild is
    // `None` and which owns nothing, and a `Vec` without an allocation.
    let shown = unsafe {
@@ -216,15 +225,21 @@ const unsafe fn open_up(start: *mut u8, found: &AvatarViewer) {
 
 #[test]
 fn only_the_requesting_account_can_take_the_picture() {
-   let queue = || *waiting() = Some((1, "picture".to_owned()));
-   queue();
-   assert_eq!(take_picture(|| Some(1)), Some((1, "picture".to_owned())));
+   let picture = |account| PendingPicture {
+      account,
+      url: "picture".to_owned(),
+   };
+   *waiting() = Some(picture(1));
+   assert_eq!(take_picture(|| Some(1)), Some(picture(1)));
    for current in [Some(2), None] {
-      queue();
+      *waiting() = Some(picture(1));
       assert!(take_picture(|| current).is_none());
       assert!(take_picture(|| Some(1)).is_none());
    }
-   queue();
-   account_switched();
+   *waiting() = Some(picture(1));
+   account_switched(2);
    assert!(take_picture(|| Some(1)).is_none());
+   *waiting() = Some(picture(2));
+   account_switched(2);
+   assert_eq!(take_picture(|| Some(2)), Some(picture(2)));
 }
