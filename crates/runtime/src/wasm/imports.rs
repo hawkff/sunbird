@@ -1367,6 +1367,18 @@ impl messages::Host for Guest {
          })
    }
 
+   fn insert_composer_in_if_empty(&mut self, channel: u64, text: String) -> bool {
+      if self.blocking {
+         return false;
+      }
+      let Some(target) = self.pressed_composer(channel) else {
+         return false;
+      };
+      crate::platform().is_some_and(|platform| {
+         platform.insert_composer(Some(target), &text, true).is_ok()
+      })
+   }
+
    fn composer_text_in(&mut self, channel: u64) -> Option<String> {
       if self.blocking {
          return None;
@@ -4113,7 +4125,7 @@ impl ui::Host for Guest {
    fn insert_composer(&mut self, text: String) -> Result<(), ui::UiError> {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?
-         .insert_composer(None, &text)
+         .insert_composer(None, &text, false)
          .map_err(refusal)
    }
 
@@ -4123,6 +4135,7 @@ impl ui::Host for Guest {
          .insert_composer(
             Some(self.pressed_composer(channel).ok_or(ui::UiError::Failed)?),
             &text,
+            false,
          )
          .map_err(refusal)
    }

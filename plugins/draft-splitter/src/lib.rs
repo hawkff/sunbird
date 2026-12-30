@@ -16,6 +16,7 @@ use sunbird::plugin::{
    messages::{
       composer_text_in,
       composer_visible,
+      insert_composer_in_if_empty,
    },
    types::{
       Icon,
@@ -40,7 +41,6 @@ use sunbird::plugin::{
       UiError,
       choose,
       current_place,
-      insert_composer_in,
       mount,
       open_dialog,
       toast,
@@ -144,9 +144,9 @@ impl Page {
       let dialog = Dialog {
          title:    "Split draft".to_owned(),
          subtitle: Some(
-            "Local plain text, not encrypted. Closing, switching chats or 10 minutes idle \
-             discards this copy. Stage a part, then press Split draft in an empty box. Nothing is \
-             sent."
+            "Local plain text, not encrypted. Closing this review or 10 minutes of inactivity \
+             discards the copy. Staging keeps it. Press Split draft in an empty box to insert a \
+             staged part. Nothing is sent."
                .to_owned(),
          ),
          size:     DialogSize::Large,
@@ -319,8 +319,9 @@ async fn press(channel: Option<u64>) -> Result<(), String> {
                .parts
                .get(draft.index)
                .ok_or("Preview the draft again.")?;
-            insert_composer_in(channel, part)
-               .map_err(|_| "Couldn't insert. Check the box before retrying.")?;
+            if !insert_composer_in_if_empty(channel, part) {
+               return Err("Couldn't confirm insertion. Check the box before retrying.".to_owned());
+            }
             return Ok(());
          }
          if insert {
@@ -353,7 +354,7 @@ struct DraftSplitter;
    tags: Hook,
    description: "Preview a long draft locally and insert one part at a time without sending it",
    version: "1.0.0",
-   min_sunbird: "2026.12.27.1727",
+   min_sunbird: "2026.12.30.1158",
    platform: ["android", "ios", "linux"],
    author: "hawkff",
    enabled: false,
