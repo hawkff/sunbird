@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 pub const LIMIT: usize = 2000;
 
 const UNSAFE_BREAK: &str =
@@ -134,6 +136,12 @@ fn next<'a>(
       if line.contains("```") {
          return Err(UNSAFE_BREAK);
       }
+      // A space and its combining marks can straddle two words.
+      let start = end;
+      let mut boundaries = line
+         .grapheme_indices(true)
+         .map(|(at, cluster)| start + at + cluster.len())
+         .peekable();
       for word in line.split_inclusive([' ', '\t', '\n']) {
          // Keep link and mention tokens whole even when they exceed the entire
          // budget.
@@ -178,14 +186,20 @@ fn next<'a>(
                break 'lines;
             }
             content |= !ch.is_whitespace();
-            if !content || end < link_end || spoiler || inline != 0 || end >= last {
+            if boundaries.next_if_eq(&end).is_none()
+               || !content
+               || end < link_end
+               || spoiler
+               || inline != 0
+               || end >= last
+            {
                continue;
             }
             if ch == '\n' {
                newline = Some(cut);
             } else if matches!(ch, ' ' | '\t') || end == word_end {
                space = Some(cut);
-            } else if !protected && !matches!(ch, '\r' | '\u{200d}') {
+            } else if !protected {
                hard = Some(cut);
             }
          }
@@ -197,31 +211,7 @@ fn next<'a>(
       }
       return Ok(Cut { end, fence });
    }
-   let cut = newline.or(space).or(hard).ok_or(UNSAFE_BREAK)?;
-   if splits_cluster(text, cut.end) {
-      return Err(UNSAFE_BREAK);
-   }
-   Ok(cut)
-}
-
-fn splits_cluster(text: &str, end: usize) -> bool {
-   let indicator = |ch| matches!(ch, '\u{1f1e6}'..='\u{1f1ff}');
-   match text[end..].chars().next() {
-      Some(ch) if indicator(ch) => {
-         // Regional indicators pair from the start of each run.
-         let run = text[..end].chars().rev().take_while(|&ch| indicator(ch));
-         run.count() % 2 == 1
-      },
-      Some(
-         '\u{300}'..='\u{36f}'
-         | '\u{200d}'
-         | '\u{20e3}'
-         | '\u{fe0e}'
-         | '\u{fe0f}'
-         | '\u{1f3fb}'..='\u{1f3ff}',
-      ) => true,
-      _ => false,
-   }
+   newline.or(space).or(hard).ok_or(UNSAFE_BREAK)
 }
 
 pub fn split(mut text: &str) -> Result<Vec<String>, &'static str> {

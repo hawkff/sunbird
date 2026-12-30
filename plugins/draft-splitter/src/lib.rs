@@ -1,8 +1,15 @@
 mod split;
 
-use std::cell::{
-   Cell,
-   RefCell,
+use std::{
+   cell::{
+      Cell,
+      RefCell,
+   },
+   future::poll_fn,
+   task::{
+      Poll,
+      Waker,
+   },
 };
 
 use exports::sunbird::plugin::ui_handler::Event;
@@ -26,7 +33,6 @@ use sunbird::plugin::{
       Align,
       Button,
       ButtonStyle,
-      Choice,
       Component,
       Dialog,
       DialogSize,
@@ -39,7 +45,6 @@ use sunbird::plugin::{
       Text,
       TextStyle,
       UiError,
-      choose,
       current_place,
       mount,
       open_dialog,
@@ -59,55 +64,102 @@ enum Hook {
    Dialog,
    Draft,
    Preview,
+   Edit,
    Previous,
    Next,
-   Stage,
+   Insert,
+   Keep,
    Discard,
+}
+
+// A press can already be queued when Next replaces the Insert button.
+impl Hook {
+   fn tag(self) -> u32 {
+      let offset = if self == Self::Composer {
+         0
+      } else {
+         REVISION.get()
+      };
+      offset + u32::from(self)
+   }
 }
 
 struct Page {
    _mounted: Mounted,
+   dialog:   u32,
+   revision: u32,
    root:     Node,
-   preview:  Option<Node>,
+   footer:   Node,
+   content:  Node,
+   actions:  Node,
+   waiter:   Option<Waker>,
+}
+
+// The composer press owns the input identity until it returns. Wake it on
+// every exit, including dismissal, account changes and expiry.
+impl Drop for Page {
+   fn drop(&mut self) {
+      if let Some(waiter) = self.waiter.take() {
+         waiter.wake();
+      }
+   }
 }
 
 enum View {
-   Review(Page),
-   Staged,
+   Open(Page),
+   Insert,
    Retained,
 }
 
 struct Draft {
-   id:      u64,
-   user:    u64,
-   channel: u64,
-   updated: u64,
-   text:    String,
-   parts:   Vec<String>,
-   index:   usize,
-   view:    View,
+   id:       u64,
+   user:     u64,
+   channel:  u64,
+   updated:  u64,
+   text:     String,
+   parts:    Vec<String>,
+   index:    usize,
+   occupied: bool,
+   view:     View,
 }
 
 thread_local! {
    static BUTTON: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
    static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
    static PRESS: Cell<u64> = const { Cell::new(0) };
+   static REVISION: Cell<u32> = const { Cell::new(0) };
 }
 
-fn column() -> Result<Node, UiError> {
+fn group(row: bool) -> Result<Node, UiError> {
+   let layout = Stack {
+      gap:   Space::Sm,
+      align: if row { Align::Center } else { Align::Stretch },
+      wrap:  row,
+   };
    Node::create(
-      Hook::Dialog.into(),
-      &Component::Column(Stack {
-         gap:   Space::Sm,
-         align: Align::Stretch,
-         wrap:  false,
+      Hook::Dialog.tag(),
+      &if row {
+         Component::Row(layout)
+      } else {
+         Component::Column(layout)
+      },
+   )
+}
+
+fn label(value: String, style: TextStyle) -> Result<Node, UiError> {
+   Node::create(
+      Hook::Dialog.tag(),
+      &Component::Text(Text {
+         value,
+         style,
+         color: None,
       }),
    )
 }
 
 fn button(tag: Hook, label: &str, style: ButtonStyle) -> Result<Node, UiError> {
    Node::create(
-      tag.into(),
+      tag.tag(),
       &Component::Button(Button {
          label: label.to_owned(),
          icon: (tag == Hook::Composer).then(|| Icon::Svg(GLYPH.to_owned())),
@@ -118,90 +170,6 @@ fn button(tag: Hook, label: &str, style: ButtonStyle) -> Result<Node, UiError> {
    )
 }
 
-impl Page {
-   fn open(text: &str) -> Result<Self, UiError> {
-      let root = column()?;
-      root.insert(
-         &Node::create(
-            Hook::Draft.into(),
-            &Component::Input(Input {
-               initial:     text.to_owned(),
-               placeholder: "Type or paste a draft (up to 32 KiB)".to_owned(),
-               style:       InputStyle::Plain,
-               multiline:   true,
-            }),
-         )?,
-         None,
-      );
-      root.insert(
-         &button(Hook::Preview, "Preview parts", ButtonStyle::Primary)?,
-         None,
-      );
-      root.insert(
-         &button(Hook::Discard, "Discard local draft", ButtonStyle::Danger)?,
-         None,
-      );
-      let dialog = Dialog {
-         title:    "Split draft".to_owned(),
-         subtitle: Some(
-            "Local plain text, not encrypted. Closing this review or 10 minutes of inactivity \
-             discards the copy. Staging keeps it. Press Split draft in an empty box to insert a \
-             staged part. Nothing is sent."
-               .to_owned(),
-         ),
-         size:     DialogSize::Large,
-      };
-      Ok(Self {
-         _mounted: open_dialog(&dialog, &root, None)?,
-         root,
-         preview: None,
-      })
-   }
-
-   fn clear(&mut self) {
-      if let Some(old) = self.preview.take() {
-         self.root.remove(&old);
-      }
-   }
-
-   fn show(&mut self, parts: &[String], index: usize) -> Result<(), UiError> {
-      let part = parts.get(index).ok_or(UiError::Invalid)?;
-      let preview = column()?;
-      let label = format!(
-         "Stage part {} of {} ({}/{})",
-         index + 1,
-         parts.len(),
-         part.encode_utf16().count(),
-         split::LIMIT
-      );
-      preview.insert(&button(Hook::Stage, &label, ButtonStyle::Primary)?, None);
-      if index > 0 {
-         preview.insert(
-            &button(Hook::Previous, "Previous", ButtonStyle::Secondary)?,
-            None,
-         );
-      }
-      if index + 1 < parts.len() {
-         preview.insert(&button(Hook::Next, "Next", ButtonStyle::Secondary)?, None);
-      }
-      preview.insert(
-         &Node::create(
-            Hook::Dialog.into(),
-            &Component::Text(Text {
-               value: part.clone(),
-               style: TextStyle::Code,
-               color: None,
-            }),
-         )?,
-         None,
-      );
-      self.clear();
-      self.root.insert(&preview, None);
-      self.preview = Some(preview);
-      Ok(())
-   }
-}
-
 impl Draft {
    fn current(&self, channel: Option<u64>) -> bool {
       channel == Some(self.channel)
@@ -209,37 +177,138 @@ impl Draft {
          && now().abs_diff(self.updated) < 600_000
    }
 
-   fn event(&mut self, tag: Hook, event: Event) -> Result<(), String> {
-      let View::Review(page) = &mut self.view else {
-         return Ok(());
+   fn controls(&self) -> Result<(Node, Node), UiError> {
+      let content = group(false)?;
+      let actions = group(true)?;
+      let action = |tag, label: &str, style| {
+         actions.insert(&button(tag, label, style)?, None);
+         Ok::<_, UiError>(())
       };
+      if self.parts.is_empty() {
+         content.insert(
+            &Node::create(
+               Hook::Draft.tag(),
+               &Component::Input(Input {
+                  initial:     self.text.clone(),
+                  placeholder: "Type or paste a draft (up to 32 KiB)".to_owned(),
+                  style:       InputStyle::Plain,
+                  multiline:   true,
+               }),
+            )?,
+            None,
+         );
+         action(Hook::Discard, "Discard", ButtonStyle::Secondary)?;
+         action(Hook::Preview, "Review parts", ButtonStyle::Primary)?;
+      } else {
+         let part = self.parts.get(self.index).ok_or(UiError::Invalid)?;
+         let number = self.index + 1;
+         let count = self.parts.len();
+         let units = part.encode_utf16().count();
+         let position = format!("Part {number} of {count} · {units} / {}", split::LIMIT);
+         content.insert(&label(position, TextStyle::Muted)?, None);
+         content.insert(&label(part.clone(), TextStyle::Body)?, None);
+         action(Hook::Edit, "Edit draft", ButtonStyle::Secondary)?;
+         if self.index > 0 {
+            action(Hook::Previous, "Previous", ButtonStyle::Secondary)?;
+         }
+         if number < count {
+            action(Hook::Next, "Next", ButtonStyle::Secondary)?;
+         }
+         if self.occupied {
+            content.insert(
+               &label(
+                  "Keep this draft and reopen it when the message box is empty.".to_owned(),
+                  TextStyle::Muted,
+               )?,
+               None,
+            );
+            action(Hook::Keep, "Keep draft", ButtonStyle::Primary)?;
+         } else {
+            action(
+               Hook::Insert,
+               &format!("Insert part {number}"),
+               ButtonStyle::Primary,
+            )?;
+         }
+      }
+      Ok((content, actions))
+   }
+
+   fn draw(&mut self) -> Result<(), UiError> {
+      // Reserve all control tags, through the last Hook.
+      let width = u32::from(Hook::Discard) + 1;
+      let revision = REVISION
+         .get()
+         .checked_add(width)
+         .filter(|&n| n <= u32::MAX - width)
+         .ok_or(UiError::Failed)?;
+      REVISION.set(revision);
+      let (content, actions) = self.controls()?;
+      if let View::Open(page) = &mut self.view {
+         page.revision = revision;
+         page.root.remove(&page.content);
+         page.footer.remove(&page.actions);
+         page.root.insert(&content, None);
+         page.footer.insert(&actions, None);
+         page.content = content;
+         page.actions = actions;
+      } else {
+         let root = group(false)?;
+         let footer = group(true)?;
+         root.insert(&content, None);
+         footer.insert(&actions, None);
+         let dialog = Dialog {
+            title:    "Split draft".to_owned(),
+            subtitle: Some(
+               "Nothing is sent. Close to discard. Unencrypted drafts expire after 10 idle \
+                minutes."
+                  .to_owned(),
+            ),
+            size:     DialogSize::Medium,
+         };
+         self.view = View::Open(Page {
+            _mounted: open_dialog(&dialog, &root, Some(&footer))?,
+            dialog: Hook::Dialog.tag(),
+            revision,
+            root,
+            footer,
+            content,
+            actions,
+            waiter: None,
+         });
+      }
+      Ok(())
+   }
+
+   fn event(&mut self, tag: Hook, event: Event) -> Result<(), String> {
       self.updated = now();
       match (tag, event) {
-         (Hook::Draft, Event::Input(text)) if self.text != text => {
+         (Hook::Draft, Event::Input(text)) if self.parts.is_empty() => {
             self.text = text;
-            self.parts.clear();
-            self.index = 0;
-            page.clear();
+            return Ok(());
          },
-         (Hook::Preview, Event::Press) => {
-            let parts = split::split(&self.text)?;
-            page.show(&parts, 0)?;
-            self.parts = parts;
+         (Hook::Preview, Event::Press) if self.parts.is_empty() => {
+            self.parts = split::split(&self.text)?;
             self.index = 0;
          },
-         (Hook::Previous, Event::Press) if self.index > 0 => {
-            page.show(&self.parts, self.index - 1)?;
-            self.index -= 1;
+         (Hook::Edit, Event::Press) => self.parts.clear(),
+         (Hook::Previous, Event::Press) if self.index > 0 => self.index -= 1,
+         (Hook::Next, Event::Press) if self.index + 1 < self.parts.len() => self.index += 1,
+         (Hook::Insert, Event::Press) if !self.occupied && !self.parts.is_empty() => {
+            self.view = View::Insert;
+            return Ok(());
          },
-         (Hook::Next, Event::Press) if self.index + 1 < self.parts.len() => {
-            page.show(&self.parts, self.index + 1)?;
-            self.index += 1;
+         (Hook::Keep, Event::Press) if self.occupied => {
+            self.view = View::Retained;
+            return Ok(());
          },
-         (Hook::Stage, Event::Press) if page.preview.is_some() => {
-            self.view = View::Staged;
-            toast("Part staged. Press Split draft in an empty box and wait before typing.");
-         },
-         _ => {},
+         _ => return Ok(()),
+      }
+      if let Err(err) = self.draw() {
+         // Don't leave controls for a different part active after a failed
+         // redraw.
+         self.view = View::Retained;
+         return Err(err.into());
       }
       Ok(())
    }
@@ -255,51 +324,20 @@ fn check(channel: Option<u64>) -> bool {
 }
 
 async fn press(channel: Option<u64>) -> Result<(), String> {
+   if DRAFT.with_borrow(|draft| {
+      draft
+         .as_ref()
+         .is_some_and(|d| !matches!(d.view, View::Retained))
+   }) {
+      return Ok(());
+   }
    let channel = channel
       .filter(|&id| id != 0)
       .ok_or("Open a message box first.")?;
-   let user = DRAFT
-      .with_borrow(|draft| draft.as_ref().map(|draft| draft.user))
-      .or_else(current_user)
+   let user = current_user()
       .filter(|&id| id != 0)
       .ok_or("Can't confirm the active account.")?;
-   let staged = DRAFT.with_borrow(|draft| {
-      let draft = draft
-         .as_ref()
-         .filter(|draft| matches!(draft.view, View::Staged))?;
-      Some(format!(
-         "Insert part {} of {}",
-         draft.index + 1,
-         draft.parts.len()
-      ))
-   });
-   let press = PRESS.get().wrapping_add(1);
-   PRESS.set(press);
-   let insert = if let Some(label) = staged {
-      let options = ["Review draft".to_owned(), label].map(|label| {
-         Choice {
-            label,
-            icon: None,
-            danger: false,
-         }
-      });
-      let insert = match choose(Some("Split draft".to_owned()), None, options.into()).await {
-         Some(0) => false,
-         Some(1) => true,
-         _ => return Ok(()),
-      };
-      if PRESS.get() != press || DRAFT.with_borrow(Option::is_none) || !check(Some(channel)) {
-         return Ok(());
-      }
-      insert
-   } else {
-      false
-   };
-   if current_place().channel != Some(channel) {
-      DRAFT.set(None);
-      return Err("Open this channel on its own first.".to_owned());
-   }
-   if !composer_visible(channel) {
+   if current_place().channel != Some(channel) || !composer_visible(channel) {
       return Err("Can't confirm the active message box.".to_owned());
    }
    let text = composer_text_in(channel).ok_or("Can't read this message box.")?;
@@ -307,41 +345,65 @@ async fn press(channel: Option<u64>) -> Result<(), String> {
       DRAFT.set(None);
       return Err("The active account changed.".to_owned());
    }
-   DRAFT.with_borrow_mut(|pending| {
-      if let Some(draft) = pending {
-         if matches!(draft.view, View::Review(_)) {
-            return Ok(());
-         }
-         draft.updated = now();
-         draft.view = View::Retained;
-         if insert && text.is_empty() {
-            let part = draft
-               .parts
-               .get(draft.index)
-               .ok_or("Preview the draft again.")?;
-            if !insert_composer_in_if_empty(channel, part) {
-               return Err("Couldn't confirm insertion. Check the box before retrying.".to_owned());
-            }
-            return Ok(());
-         }
-         if insert {
-            toast("The message box isn't empty. Nothing inserted.");
-         }
-         let mut page = Page::open(&draft.text)?;
-         page.show(&draft.parts, draft.index)?;
-         draft.view = View::Review(page);
-      } else {
-         *pending = Some(Draft {
-            id: press,
+   let id = PRESS.get().wrapping_add(1);
+   PRESS.set(id);
+   DRAFT.with_borrow_mut(|state| {
+      let occupied = !text.is_empty();
+      let draft = state.get_or_insert_with(|| {
+         Draft {
+            id,
             user,
             channel,
             updated: now(),
-            view: View::Review(Page::open(&text)?),
             text,
             parts: Vec::new(),
             index: 0,
-         });
-         defer(Hook::Dialog.into(), press);
+            occupied,
+            view: View::Retained,
+         }
+      });
+      draft.occupied = occupied;
+      draft.id = id;
+      draft.updated = now();
+      defer(Hook::Dialog.into(), id);
+      draft.draw()
+   })?;
+   let insert = poll_fn(|cx| {
+      DRAFT.with_borrow_mut(|state| {
+         let Some(draft) = state.as_mut().filter(|draft| draft.id == id) else {
+            return Poll::Ready(false);
+         };
+         match &mut draft.view {
+            View::Open(page) => {
+               page.waiter = Some(cx.waker().clone());
+               Poll::Pending
+            },
+            View::Insert => Poll::Ready(true),
+            View::Retained => Poll::Ready(false),
+         }
+      })
+   })
+   .await;
+   if !insert || !check(current_place().channel) {
+      return Ok(());
+   }
+   DRAFT.with_borrow_mut(|state| {
+      let Some(draft) = state.as_mut().filter(|draft| draft.id == id) else {
+         return Ok(());
+      };
+      draft.view = View::Retained;
+      if !composer_visible(channel) || current_user() != Some(user) {
+         return Err("Can't confirm the active message box.".to_owned());
+      }
+      let part = draft
+         .parts
+         .get(draft.index)
+         .ok_or("Review the draft again.")?;
+      if !insert_composer_in_if_empty(channel, part) {
+         return Err("Couldn't confirm insertion. Check the box before retrying.".to_owned());
+      }
+      if draft.index + 1 < draft.parts.len() {
+         draft.index += 1;
       }
       Ok(())
    })
@@ -351,8 +413,7 @@ struct DraftSplitter;
 
 #[sunbird_sdk::plugin(
    grants: [messages],
-   tags: Hook,
-   description: "Preview a long draft locally and insert one part at a time without sending it",
+   description: "Review a long draft and insert a part into an empty message box without sending it",
    version: "1.0.0",
    min_sunbird: "2026.12.30.1158",
    platform: ["android", "ios", "linux"],
@@ -371,7 +432,7 @@ impl Plugin for DraftSplitter {
       DRAFT.set(None);
    }
 
-   async fn deferred(_tag: Hook, id: u64) {
+   async fn deferred(_tag: u32, id: u64) {
       loop {
          sleep(3000).await;
          if !DRAFT.with_borrow(|draft| draft.as_ref().is_some_and(|draft| draft.id == id)) {
@@ -383,11 +444,11 @@ impl Plugin for DraftSplitter {
       }
    }
 
-   async fn ui_event(tag: Hook, event: Event, place: Place) {
+   async fn ui_event(tag: u32, event: Event, place: Place) {
       if !check(place.channel) {
          return;
       }
-      if tag == Hook::Composer && matches!(event, Event::Press) {
+      if tag == u32::from(Hook::Composer) && matches!(event, Event::Press) {
          if let Err(message) = press(place.channel).await {
             toast(&message);
          }
@@ -397,14 +458,22 @@ impl Plugin for DraftSplitter {
          let Some(open) = draft.as_mut() else {
             return;
          };
-         if matches!(open.view, View::Review(_))
-            && matches!(
-               (tag, &event),
-               (Hook::Dialog, Event::Dismissed) | (Hook::Discard, Event::Press)
-            )
-         {
+         let View::Open(page) = &open.view else {
+            return;
+         };
+         if tag == page.dialog && matches!(event, Event::Dismissed) {
             *draft = None;
-         } else if let Err(message) = open.event(tag, event) {
+            return;
+         }
+         let Some(action) = tag
+            .checked_sub(page.revision)
+            .and_then(|id| Hook::try_from(id).ok())
+         else {
+            return;
+         };
+         if action == Hook::Discard && matches!(event, Event::Press) {
+            *draft = None;
+         } else if let Err(message) = open.event(action, event) {
             toast(&message);
          }
       });
