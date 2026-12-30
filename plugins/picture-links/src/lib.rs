@@ -134,6 +134,12 @@ fn json(column: &Column) -> Option<Value> {
    }
 }
 
+fn image_hash(row: &Value, field: &str) -> Option<String> {
+   let hash = row.get(field)?.text()?;
+   let hex = hash.strip_prefix("a_").unwrap_or(&hash);
+   (hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
+}
+
 async fn pictures(message: &Message, author: u64, me: u64) -> Result<Vec<Picture>, &'static str> {
    let key = |id: u64| format!("{id:020}");
    let rows = sql(PICTURES.to_owned(), vec![
@@ -153,19 +159,13 @@ async fn pictures(message: &Message, author: u64, me: u64) -> Result<Vec<Picture
    let sender = message.json().get("author");
    let profile = |field: &str| {
       cached
-         .as_ref()
-         .and_then(|row| row.get(field)?.text())
-         .or_else(|| sender.as_ref()?.get(field)?.text())
+         .iter()
+         .chain(&sender)
+         .find_map(|row| image_hash(row, field))
    };
    let mut found = Vec::new();
    let mut add = |title: &'static str, path: &str, id: u64, hash: &str, height| {
-      let (hex, ext) = match hash.strip_prefix("a_") {
-         Some(hex) => (hex, "gif"),
-         None => (hash, "png"),
-      };
-      if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-         return;
-      }
+      let ext = if hash.starts_with("a_") { "gif" } else { "png" };
       found.push(Picture {
          title,
          image: Image {
@@ -184,7 +184,7 @@ async fn pictures(message: &Message, author: u64, me: u64) -> Result<Vec<Picture
    if let Column::Text(key) = guild
       && let Ok(id) = key.parse::<u64>()
       && id != 0
-      && let Some(hash) = json(server).and_then(|row| row.get("properties")?.get("icon")?.text())
+      && let Some(hash) = json(server).and_then(|row| image_hash(&row.get("properties")?, "icon"))
    {
       add("Server icon", "icons", id, &hash, 300);
    }

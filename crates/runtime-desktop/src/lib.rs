@@ -1098,6 +1098,7 @@ impl Platform for Desktop {
    }
 
    fn account_switched(&self) {
+      avatar_viewer::account_switched();
       #[cfg(any(x86_desktop, all(target_os = "macos", target_arch = "aarch64")))]
       role_colors::account_switched();
       #[cfg(all(x86_desktop, windows))]

@@ -76,6 +76,21 @@ scenario!(uses_the_avatar_on_a_dm_when_the_user_is_not_cached, |app| {
 });
 
 scenario!(
+   uses_the_message_avatar_when_the_cached_hash_is_invalid,
+   |app| {
+      let user = app.user();
+      user.avatar("a_1234");
+      app.action()
+         .press(&Message::new(900).by(user.id()).with_avatar(AVATAR));
+      shown(
+         app,
+         "Author avatar",
+         &format!("avatars/{}/{AVATAR}.png", user.id()),
+      );
+   }
+);
+
+scenario!(
    finds_the_server_of_a_history_message_without_a_guild_id,
    |app| {
       let server = app.server();
@@ -123,6 +138,7 @@ scenario!(ignores_invalid_hashes_and_message_links, |app| {
    server.icon("https://example.invalid/icon.png");
    let message = Message::new(900)
       .by(user.id())
+      .with_avatar("a_0123456789abcdef/123456789abcdef")
       .in_server(server)
       .saying("https://cdn.discordapp.com/avatars/1/0123456789abcdef0123456789abcdef.png");
    app.action().press(&message);

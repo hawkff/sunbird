@@ -16,6 +16,7 @@ use std::{
    ffi::c_void,
    sync::{
       Mutex,
+      MutexGuard,
       OnceLock,
       PoisonError,
       atomic::{
@@ -45,8 +46,12 @@ static UNLOCKED: AtomicBool = AtomicBool::new(false);
 type OpenFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> bool;
 
 static OPENER: OnceLock<(Opener, OpenFn)> = OnceLock::new();
-/// The picture waiting for the main window's next render.
-static WAITING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The requesting account and picture waiting for the main window's next render.
+fn waiting() -> MutexGuard<'static, Option<(u64, String)>> {
+   static WAITING: Mutex<Option<(u64, String)>> = Mutex::new(None);
+   WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 thread_local! {
    /// The picture opening on this thread right now.
@@ -98,9 +103,20 @@ pub fn open(url: &str) -> Result<(), UiRefusal> {
    if OPENER.get().is_none() {
       return Err(UiRefusal::NotFoundInThisBuild);
    }
-   *WAITING.lock().unwrap_or_else(PoisonError::into_inner) = Some(url.to_owned());
+   let account = phoenix_runtime::account::current_user().ok_or(UiRefusal::Failed)?;
+   *waiting() = Some((account, url.to_owned()));
    crate::modal::refresh_overlays();
    Ok(())
+}
+
+pub fn account_switched() {
+   *waiting() = None;
+}
+
+#[cfg(any(x86_desktop, target_os = "macos", test))]
+fn take_picture(current_user: impl FnOnce() -> Option<u64>) -> Option<(u64, String)> {
+   let picture = waiting().take();
+   picture.filter(|&(account, _)| current_user() == Some(account))
 }
 
 /// Opens the picture waiting for the main window.
@@ -117,15 +133,7 @@ pub unsafe fn deliver(window: *mut c_void, app: *mut c_void) {
    if window.is_null() || app.is_null() {
       return;
    }
-   let waiting = WAITING
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .take();
-   let Some(url) = waiting else {
-      return;
-   };
-   let Some(me) = phoenix_runtime::account::current_user() else {
-      log::warn!("avatar viewer: no account is signed in, the picture stays shut");
+   let Some((me, url)) = take_picture(phoenix_runtime::account::current_user) else {
       return;
    };
    let mut source = [0u64; SOURCE / 8];
@@ -204,4 +212,19 @@ const unsafe fn open_up(start: *mut u8, found: &AvatarViewer) {
          item.offset(found.save).write(1);
       }
    }
+}
+
+#[test]
+fn only_the_requesting_account_can_take_the_picture() {
+   let queue = || *waiting() = Some((1, "picture".to_owned()));
+   queue();
+   assert_eq!(take_picture(|| Some(1)), Some((1, "picture".to_owned())));
+   for current in [Some(2), None] {
+      queue();
+      assert!(take_picture(|| current).is_none());
+      assert!(take_picture(|| Some(1)).is_none());
+   }
+   queue();
+   account_switched();
+   assert!(take_picture(|| Some(1)).is_none());
 }
