@@ -739,6 +739,8 @@ pub enum Event {
    MessageUpdate,
    MessageDelete,
    MessageDeleteBulk,
+   RelationshipUpdate,
+   GuildDelete,
    GuildMemberUpdate,
    VoiceStateUpdate,
 }
@@ -757,6 +759,8 @@ impl Event {
          Self::MessageUpdate => "MESSAGE_UPDATE",
          Self::MessageDelete => "MESSAGE_DELETE",
          Self::MessageDeleteBulk => "MESSAGE_DELETE_BULK",
+         Self::RelationshipUpdate => "RELATIONSHIP_UPDATE",
+         Self::GuildDelete => "GUILD_DELETE",
          Self::GuildMemberUpdate => "GUILD_MEMBER_UPDATE",
          Self::VoiceStateUpdate => "VOICE_STATE_UPDATE",
       }

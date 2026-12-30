@@ -11,6 +11,7 @@ use sunbird::plugin::{
    entities::Message,
    gateway::{
       Filter,
+      GatewayError,
       Payload,
       Subscription,
       subscribe,
@@ -23,6 +24,10 @@ use sunbird::plugin::{
    json::{
       Kind,
       Value,
+   },
+   log::{
+      Level,
+      write,
    },
    stores::{
       Cell as Column,
@@ -131,6 +136,8 @@ impl Link {
          format!("{author:020}"),
       ];
       let Ok(rows) = sql(query.to_owned(), args).await else {
+         // The SQLite error can include the account's cache path.
+         write(Level::Warn, "Preview cache query failed");
          return false;
       };
       !rows.rows.is_empty()
@@ -158,7 +165,7 @@ impl Link {
          })
    }
 
-   fn watch(self, tag: u32) -> Result<Preview, String> {
+   fn watch(self, tag: u32) -> Result<Preview, GatewayError> {
       let all = Filter {
          channel: None,
          guild:   None,
@@ -194,7 +201,10 @@ impl Link {
          "/channels/{}/messages?around={}&limit=1",
          self.channel, self.target
       );
-      let response = get_as(user, path).await.ok()?;
+      let response = get_as(user, path)
+         .await
+         .inspect_err(|err| write(Level::Warn, &format!("Preview request: {}", err.name())))
+         .ok()?;
       if response.status != 200 || !current() {
          return None;
       }
@@ -239,9 +249,15 @@ impl Link {
 
 fn sensitive(text: &str) -> bool {
    let lower = text.to_ascii_lowercase();
-   ["||", "`", "e2e.", "e2e-", "private key-----"]
+   ["||", "`", "e2e-key", "e2e-backup.", "private key-----"]
       .into_iter()
       .any(|marker| lower.contains(marker))
+      || lower.split("e2e.").skip(1).any(|suffix| {
+         suffix
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+      })
 }
 
 struct MessageLinkPreview;
@@ -280,9 +296,16 @@ impl Plugin for MessageLinkPreview {
          return;
       };
       let tag = GENERATION.get();
-      let Ok(preview) = link.watch(tag) else {
-         toast("Preview unavailable");
-         return;
+      let preview = match link.watch(tag) {
+         Ok(preview) => preview,
+         Err(err) => {
+            write(
+               Level::Warn,
+               &format!("Preview subscription: {}", err.name()),
+            );
+            toast("Preview unavailable");
+            return;
+         },
       };
       PREVIEW.set(Some(preview));
       let text = link.fetch(tag, user).await;
@@ -299,8 +322,11 @@ impl Plugin for MessageLinkPreview {
             style: TextStyle::Body,
             color: None,
          });
-         let root = Node::create(tag, &text).ok()?;
-         Some((author, open_page("Message Link Preview", &root).ok()?))
+         Node::create(tag, &text)
+            .and_then(|root| open_page("Message Link Preview", &root))
+            .inspect_err(|err| write(Level::Warn, &format!("Preview page: {}", err.name())))
+            .ok()
+            .map(|page| (author, page))
       });
       let Some((author, page)) = page else {
          close();

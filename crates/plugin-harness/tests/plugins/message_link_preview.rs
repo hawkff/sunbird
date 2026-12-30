@@ -46,6 +46,12 @@ scenario!(reads_only_the_requested_message_on_press, |app| {
    assert_eq!(app.copied().len(), 0);
    assert_eq!(app.composed().len(), 0);
    assert_eq!(app.opened().len(), 0);
+
+   let guild = |id: u64| app.gateway_json(Event::GuildDelete, &format!(r#"{{"id":"{id}"}}"#));
+   guild(server.id() + 1);
+   assert!(app.has_page());
+   guild(server.id());
+   assert!(!app.has_page());
 });
 
 scenario!(rejects_disguised_or_ambiguous_links_even_on_press, |app| {
@@ -115,6 +121,9 @@ scenario!(withholds_sensitive_text_and_hidden_messages, |app| {
       (0, "`code`"),
       (0, "E2E-key.example"),
       (0, "e2e.example"),
+      (0, "Copy E2E-backup.example"),
+      (0, "-----BEGIN PRIVATE KEY-----"),
+      (0, "e2e. followed by e2e._token"),
       (4, "suppressed"),
       (64, "ephemeral"),
       (1 << 17, "hidden"),
@@ -131,6 +140,16 @@ scenario!(withholds_sensitive_text_and_hidden_messages, |app| {
          .iter()
          .all(|text| text == "Preview unavailable")
    );
+});
+
+scenario!(ordinary_e2e_prose_is_visible, |app| {
+   let channel = app.dm().id();
+   let text = "Run the e2e-tests. Next, try e2e.";
+   app.reply_with(Api::Messages { channel }, 200, &[Message::new(800)
+      .in_channel(channel)
+      .saying(text)]);
+   app.action().press(&link(channel));
+   assert_eq!(app.page().texts(), [format!("someone: {text}")]);
 });
 
 scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
@@ -160,6 +179,19 @@ scenario!(respects_blocks_and_ignores_on_both_sides, |app| {
    app.reply_with(Api::Messages { channel }, 200, &[target]);
    row.press(&link(channel));
    assert!(app.has_page());
+   let ignore = |id: u64| {
+      app.gateway_json(
+         Event::RelationshipUpdate,
+         &format!(r#"{{"id":"{id}","type":0,"user_ignored":true}}"#),
+      );
+   };
+   ignore(ignored.id());
+   assert!(app.has_page());
+   ignore(user);
+   assert!(!app.has_page());
+
+   row.press(&link(channel));
+   assert!(app.has_page());
    app.change(Change::Blocked { user: ignored.id() });
    assert!(app.has_page());
    app.change(Change::Blocked { user });
@@ -182,6 +214,14 @@ scenario!(drops_stale_replies_and_closes_the_viewer, |app| {
       Event::MessageDeleteBulk,
       &format!(r#"{{"ids":["701"],"channel_id":"{channel}"}}"#),
    );
+   assert!(app.has_page());
+   app.change(Change::ChannelDeleted {
+      channel: channel + 1,
+   });
+   assert!(app.has_page());
+   app.change(Change::ChannelDeleted { channel });
+   assert!(!app.has_page());
+   row.press(&source);
    assert!(app.has_page());
    app.gateway(Event::MessageDelete, &source);
    assert!(!app.has_page());
